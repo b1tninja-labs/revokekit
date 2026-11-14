@@ -76,7 +76,7 @@ include = ["/revokekit/", "/tests/", "/docs/", "/README.md", "/ROADMAP.md", "/CH
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # "../asn1core" resolves the codec from the sibling checkout in this workspace (see `dependencies`).
-pythonpath = [".", "../asn1core", "../sigwire", "../pkix"]
+pythonpath = [".", "../asn1core", "../sigwire", "../pkix", "../idnawire"]
 asyncio_mode = "auto"
 addopts = "-ra"
 
@@ -124,7 +124,7 @@ indent-style = "space"
 [tool.mypy]
 python_version = "3.12"
 # Checked against asn1core's own annotations when the sibling checkout is present.
-mypy_path = "../asn1core:../sigwire:../pkix"
+mypy_path = "../asn1core:../sigwire:../pkix:../idnawire"
 warn_unused_ignores = true
 warn_redundant_casts = true
 no_implicit_optional = true
