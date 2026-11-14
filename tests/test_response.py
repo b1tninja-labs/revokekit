@@ -340,6 +340,57 @@ def test_nonce_is_checked_when_one_was_sent():
         _verify(plain, request_nonce=sent, require_nonce=True)
 
 
+def test_a_malformed_nonce_is_ignored_when_the_client_sent_none():
+    # RFC 9919 sec. 5: "Clients that do not include a nonce in the request MUST ignore any nonce
+    # that may be present in the response." The echo was parsed unconditionally, so a malformed
+    # one (here zero octets, RFC 9654 sec. 2.1 wants 1 to 128) rejected a response that the
+    # client had no reason to read it from (round-18 review F finding 6).
+    raw = ocsp_response(CA, [_good()], nonce=b"")
+    verified = _verify(raw)
+    assert verified.nonce is nonce_module.NonceVerdict.ABSENT_ALLOWED
+    # a client that did send a nonce still refuses it
+    with pytest.raises(ResponseError, match="malformed nonce"):
+        _verify(raw, request_nonce=bytes(range(32)))
+
+
+def test_require_nonce_without_a_request_nonce_is_refused_at_the_call():
+    # `nonce.check(None, ..., require=True)` is ABSENT_ALLOWED by its own contract, so a caller
+    # who forgot `request_nonce` had no replay protection and no error (finding 6).
+    raw = ocsp_response(CA, [_good()], nonce=bytes(range(32)))
+    with pytest.raises(ValueError, match="require_nonce"):
+        _verify(raw, require_nonce=True)
+    with pytest.raises(ValueError, match="require_nonce"):
+        _verify(b"", require_nonce=True)  # before any parsing
+
+
+def test_hostile_der_in_a_response_raises_only_revokekit_errors():
+    # Round-18 review F finding 2: asn1core's own errors (DerViolation, DecodeError,
+    # TruncatedError) leaked out of `parse`.
+    for raw in (bytes.fromhex("30020a00"), bytes.fromhex("30030a0100")):
+        with pytest.raises(ResponseError):
+            response.parse(raw)
+    revoked = ocsp_response(
+        CA,
+        [
+            _good(
+                status=ocsp.OCSPCertStatus.REVOKED,
+                revocation_time=NOW - DAY,
+                reason=x509.ReasonFlags.key_compromise,
+            )
+        ],
+    )
+    refused = 0
+    for position in range(len(revoked)):
+        for value in (0x00, 0x01, 0x30, 0x80, 0xFF):
+            mutated = bytearray(revoked)
+            mutated[position] = value
+            try:
+                response.parse(bytes(mutated))
+            except ResponseError:
+                refused += 1
+    assert refused > 0
+
+
 def test_stale_or_future_response_is_rejected():
     stale = ocsp_response(CA, [_good(this_update=NOW - 3 * DAY, next_update=NOW - DAY)])
     with pytest.raises(ResponseError, match="stale"):

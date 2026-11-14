@@ -271,7 +271,7 @@ def parse_and_verify(
             if _ISSUING_DISTRIBUTION_POINT in by_oid
             else None
         )
-    except asn1core.extensions.ExtensionError as error:
+    except asn1core.Asn1Error as error:  # ExtensionError, DerViolation, DecodeError, TruncatedError
         raise CrlError(f"malformed CRL extension: {error}") from error
     aki = by_oid[_AUTHORITY_KEY_ID].value if _AUTHORITY_KEY_ID in by_oid else None
 

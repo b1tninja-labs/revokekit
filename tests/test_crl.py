@@ -81,6 +81,27 @@ def test_unprocessed_critical_extension_makes_the_crl_unusable():
     _verify(crl_der(CA, extra_extensions=[quiet]))
 
 
+@pytest.mark.parametrize(
+    ("oid", "content", "critical", "number"),
+    [
+        ("2.5.29.20", b"\x02\x00", False, None),  # CRLNumber: an INTEGER with no content
+        ("2.5.29.20", b"\x04\x01\x05", False, None),  # CRLNumber: not an INTEGER
+        ("2.5.29.27", b"\x02\x00", True, 5),  # delta CRL indicator: empty INTEGER
+        ("2.5.29.27", b"\x02\x02\x00\x01", True, 5),  # delta CRL indicator: not minimal
+        ("2.5.29.28", b"\x30\x03\x80\x01", True, 1),  # IDP: truncated
+        ("2.5.29.28", b"\x30\x00\x00", True, 1),  # IDP: trailing byte
+    ],
+)
+def test_hostile_der_in_a_crl_extension_raises_only_crl_error(oid, content, critical, number):
+    # Round-18 review F finding 2: asn1core's DerViolation, DecodeError and TruncatedError were
+    # not caught around the three extension readers and left `parse_and_verify` unwrapped, and
+    # `decide.decide` lets such an exception propagate.
+    ext = x509.UnrecognizedExtension(ObjectIdentifier(oid), content)
+    raw = crl_der(CA, number=number, extra_extensions=[(ext, critical)])
+    with pytest.raises(CrlError, match="malformed CRL extension"):
+        _verify(raw)
+
+
 def test_crl_signer_without_crlsign_is_refused():
     # RFC 10007 sec. 4: a v3 issuer certificate must have keyUsage *and* cRLSign.
     without_extension = make_ca("No KU CA", key_usage=False)

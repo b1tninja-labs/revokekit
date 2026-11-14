@@ -17,6 +17,13 @@ From the round-11 review of the validators (review B).
   good, or the caller chooses `accept_unchecked_delegate=True`. Callers that relied on the old acceptance must
   pass one of the two.
 - `response.parse_and_verify(max_age=)` exposes the local-policy age bound of `freshest.is_fresh`.
+- Round 19 (review F, second pass): `crl.parse_and_verify` and `response.parse` raise only `CrlError` and
+  `ResponseError` for hostile DER; asn1core's own errors no longer escape (and no longer through
+  `decide.decide`).
+- **Behaviour change:** `response.parse_and_verify` reads the response's nonce only when `request_nonce` is
+  given (RFC 9919 sec. 5: a client that sent none MUST ignore it), so a malformed nonce in a response to a
+  nonce-less request is no longer an error. `require_nonce=True` without `request_nonce` now raises
+  `ValueError` at the call; it used to check nothing and return `ABSENT_ALLOWED`.
 
 ### Added
 

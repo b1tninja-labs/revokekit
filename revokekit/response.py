@@ -355,8 +355,16 @@ def parse(raw: bytes) -> OcspResponse:
 
     An error status carries no ``responseBytes`` and a successful one must carry them; either
     breach, a status of 4 ("not used"), or a response type other than id-pkix-ocsp-basic is an
-    error here. Nothing is verified: use ``parse_and_verify``.
+    error here. Nothing is verified: use ``parse_and_verify``. Only ``ResponseError`` is raised
+    for hostile input: asn1core's own errors are turned into one.
     """
+    try:
+        return _parse(raw)
+    except asn1core.Asn1Error as error:
+        raise ResponseError(f"malformed OCSPResponse: {error}") from error
+
+
+def _parse(raw: bytes) -> OcspResponse:
     try:
         node, end = asn1core.decode(raw, der=True)
     except asn1core.Asn1Error as error:
@@ -618,7 +626,14 @@ def parse_and_verify(
     to the client's local policy and the default policy is the cautious one. Passing
     ``accept_unchecked_delegate=True`` is that local policy chosen to trust such a responder
     unchecked. The CA's own key and a ``configured_signers`` responder are not delegates.
+
+    The nonce in the response is read only when ``request_nonce`` is given: RFC 9919 sec. 5 says a
+    client that sent none MUST ignore any nonce in the response, so a malformed one is not an
+    error then. ``require_nonce=True`` without a ``request_nonce`` would check nothing, so it is
+    refused with ``ValueError`` before anything is parsed.
     """
+    if require_nonce and request_nonce is None:
+        raise ValueError("require_nonce needs a request_nonce: without one nothing is checked")
     parsed = parse(raw)
     if parsed.basic is None:
         raise ResponseStatusError(f"responder answered {parsed.status_name}", parsed.status)
@@ -632,10 +647,12 @@ def parse_and_verify(
         signer, delegate_check=delegate_check, accept_unchecked=accept_unchecked_delegate
     )
     single = match(basic, cert, issuer)
-    try:
-        echoed = basic.nonce
-    except _nonce.NonceError as error:
-        raise ResponseError(f"malformed nonce in the response: {error}") from error
+    echoed = None
+    if request_nonce is not None:
+        try:
+            echoed = basic.nonce
+        except _nonce.NonceError as error:
+            raise ResponseError(f"malformed nonce in the response: {error}") from error
     verdict = _nonce.check(request_nonce, echoed, require=require_nonce)
     if verdict in (
         _nonce.NonceVerdict.MISMATCH,
