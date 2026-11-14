@@ -548,3 +548,38 @@ def test_indirect_crl_entries_are_attributed_by_certificate_issuer():
     # distribution point) the CRL signer's path cannot be validated: never "good".
     with pytest.raises(CrlError):
         crl_module.status_of(leaf(7002), verified, **{**extra, "anchor": None, "more_crls": []})
+
+
+# --- review B finding 6 (ROADMAP row `rk.crl-issuer-binding`) ----------------------------------------
+#
+# `status_of` used to tie a certificate to a CRL by name alone: a CRL signed by an attacker key under a
+# certificate with the CA's subject name, naming nothing the leaf is revoked for, answered "good".
+
+
+def test_status_requires_the_issuer_to_have_signed_the_certificate():
+    real = _verify(crl_der(CA, [(1002, NOW - DAY, x509.ReasonFlags.key_compromise)]))
+    assert crl_module.status_of(REVOKED.parsed, real, at=NOW).state == "revoked"
+    impostor = make_ca("Test CA")  # the CA's name, another key
+    fake = _verify(crl_der(impostor), issuer=impostor)  # verifies: it is signed by its own key
+    with pytest.raises(CrlError, match="did not sign"):
+        crl_module.status_of(REVOKED.parsed, fake, at=NOW)
+    # Naming the impostor as the issuer does not help, and neither does naming it for a delta.
+    with pytest.raises(CrlError, match="did not sign"):
+        crl_module.status_of(REVOKED.parsed, real, at=NOW, issuer=impostor.parsed)
+
+
+def test_status_requires_the_crl_authority_key_identifier_to_name_the_issuers_key():
+    ca = make_ca("Keyed CA", subject_key_id=True)
+    leaf = make_leaf(ca, serial=3001)
+    honest = _verify(crl_der(ca), issuer=ca)
+    assert crl_module.status_of(leaf.parsed, honest, at=NOW).state == "good"
+    # Signed by the issuer's key, but its authorityKeyIdentifier names some other key.
+    decoy = make_ca("Keyed CA")
+    misleading = _verify(crl_der(decoy, signer=ca), issuer=ca)
+    with pytest.raises(CrlError, match="authority key identifier"):
+        crl_module.status_of(leaf.parsed, misleading, at=NOW)
+    # Either identifier absent is no evidence against: the signature check above still binds the key.
+    no_aki = _verify(crl_der(ca, aki=False), issuer=ca)
+    assert crl_module.status_of(leaf.parsed, no_aki, at=NOW).state == "good"
+    bare = _verify(crl_der(CA))  # CA has no subjectKeyIdentifier
+    assert crl_module.status_of(LEAF.parsed, bare, at=NOW).state == "good"

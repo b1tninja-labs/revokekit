@@ -26,6 +26,7 @@ from pki_helpers import (
 from revokekit import nonce as nonce_module
 from revokekit import response
 from revokekit.errors import (
+    CrlError,
     ResponderNotAuthorized,
     ResponseError,
     ResponseStatusError,
@@ -259,9 +260,72 @@ def test_delegate_must_be_issued_by_the_ca_with_ocspsigning():
 
 def test_delegate_without_nocheck_is_reported():
     plain = make_delegate(CA, nocheck=False, serial=2006)
-    verified = _verify(ocsp_response(plain, [_good()], include_certs=[plain]))
+    verified = _verify(
+        ocsp_response(plain, [_good()], include_certs=[plain]), accept_unchecked_delegate=True
+    )
     assert verified.signer.kind == "delegate"
     assert not verified.signer.nocheck
+
+
+# --- review B finding 7 (ROADMAP row `rk.ocsp-delegate-revocation`) ------------------------------------
+#
+# RFC 6960 sec. 4.2.2.2.1: a CA that wants its delegated responder trusted for the lifetime of the
+# certificate says so with id-pkix-ocsp-nocheck; otherwise the responder's certificate is checked for
+# revocation, by the method the CA names or by the client's local policy. `Signer.nocheck` was recorded
+# and never acted on, so a delegate whose key was compromised and revoked kept answering "good".
+
+
+def test_a_delegate_without_nocheck_is_refused_unless_its_revocation_is_checked_or_waived():
+    plain = make_delegate(CA, nocheck=False, serial=2007)
+    raw = ocsp_response(plain, [_good()], include_certs=[plain])
+    with pytest.raises(ResponderNotAuthorized, match="id-pkix-ocsp-nocheck"):
+        _verify(raw)
+    seen = []
+
+    def good(cert):
+        seen.append(cert.serial)
+        return True
+
+    verified = _verify(raw, delegate_check=good)
+    assert verified.signer.kind == "delegate"
+    assert seen == [2007]
+    # Waiving the check is the caller's explicit local policy, the third bullet of the section.
+    assert _verify(raw, accept_unchecked_delegate=True).signer.kind == "delegate"
+
+
+def test_a_delegate_whose_own_status_is_not_good_does_not_speak_for_the_ca():
+    plain = make_delegate(CA, nocheck=False, serial=2008)
+    raw = ocsp_response(plain, [_good()], include_certs=[plain])
+    with pytest.raises(ResponderNotAuthorized, match="revoked"):
+        _verify(raw, delegate_check=lambda _cert: False)
+
+    def cannot_say(_cert):
+        raise CrlError("no CRL for the responder certificate")
+
+    with pytest.raises(ResponderNotAuthorized, match="could not be checked"):
+        _verify(raw, delegate_check=cannot_say)
+    # A checker that answers anything but True is a no: truthy values are not "good".
+    with pytest.raises(ResponderNotAuthorized):
+        _verify(raw, delegate_check=lambda _cert: "good")
+
+
+def test_nocheck_and_the_cas_own_key_need_no_check_of_the_responder():
+    def forbidden(_cert):
+        raise AssertionError("the checker must not be called")
+
+    nocheck = ocsp_response(DELEGATE, [_good()], include_certs=[DELEGATE])
+    assert _verify(nocheck, delegate_check=forbidden).signer.nocheck
+    assert _verify(ocsp_response(CA, [_good()]), delegate_check=forbidden).signer.kind == "ca"
+
+
+def test_max_age_is_a_parameter_of_parse_and_verify():
+    # thisUpdate a year ago with nextUpdate in a year: fresh by RFC 9919 sec. 5, and old by local policy.
+    old = _good(this_update=NOW - 365 * DAY, next_update=NOW + 365 * DAY)
+    raw = ocsp_response(CA, [old])
+    assert _verify(raw).freshness.fresh
+    with pytest.raises(ResponseError, match="too_old"):
+        _verify(raw, max_age=datetime.timedelta(days=7))
+    assert _verify(raw, max_age=datetime.timedelta(days=400)).freshness.fresh
 
 
 def test_nonce_is_checked_when_one_was_sent():

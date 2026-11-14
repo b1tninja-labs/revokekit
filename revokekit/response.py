@@ -28,10 +28,11 @@ from .errors import (
     ResponderNotAuthorized,
     ResponseError,
     ResponseStatusError,
+    RevokekitError,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Callable, Iterable
 
 __all__ = [
     "BasicResponse",
@@ -547,6 +548,36 @@ class VerifiedResponse:
         return self.single.status
 
 
+def _check_delegate_revocation(
+    signer: Signer,
+    *,
+    delegate_check: Callable[[asn1core.Certificate], bool] | None,
+    accept_unchecked: bool,
+) -> None:
+    """RFC 6960 sec. 4.2.2.2.1 for a delegated responder; see ``parse_and_verify``."""
+    if signer.kind != "delegate" or signer.nocheck:
+        return
+    if delegate_check is None:
+        if accept_unchecked:
+            return
+        raise ResponderNotAuthorized(
+            "the delegated responder's certificate has no id-pkix-ocsp-nocheck and its revocation "
+            "was not checked (RFC 6960 sec. 4.2.2.2.1): pass delegate_check=, or "
+            "accept_unchecked_delegate=True to trust it unchecked as local policy"
+        )
+    try:
+        good = delegate_check(signer.certificate)
+    except (RevokekitError, OSError) as error:
+        raise ResponderNotAuthorized(
+            f"the delegated responder's revocation status could not be checked: {error}"
+        ) from error
+    if good is not True:
+        raise ResponderNotAuthorized(
+            "the delegated responder's certificate is revoked or its status is not good "
+            "(RFC 6960 sec. 4.2.2.2.1)"
+        )
+
+
 def parse_and_verify(
     raw: bytes,
     cert: asn1core.Certificate,
@@ -558,6 +589,9 @@ def parse_and_verify(
     request_nonce: bytes | None = None,
     require_nonce: bool = False,
     tolerance: datetime.timedelta = datetime.timedelta(0),
+    max_age: datetime.timedelta | None = None,
+    delegate_check: Callable[[asn1core.Certificate], bool] | None = None,
+    accept_unchecked_delegate: bool = False,
     policy: sv.Policy = sv.DEFAULT,
 ) -> VerifiedResponse:
     """Parse and verify an OCSP response about ``cert`` (RFC 6960 sec. 4.2, RFC 9919 sec. 3.2).
@@ -568,6 +602,22 @@ def parse_and_verify(
     the nonce is checked when ``request_nonce`` is given (``nonce.check``); and the SingleResponse
     must be fresh at ``at`` (``freshest.is_fresh``; RFC 9919 sec. 5 requires nextUpdate). Any
     failure raises; a returned object means the status in it may be acted on.
+
+    ``tolerance`` is the allowance after nextUpdate that RFC 9919 sec. 5 permits; ``max_age`` is a
+    local policy the RFC does not name: a response whose thisUpdate is older than that is refused
+    even when its nextUpdate is far away (a response signed long ago and valid for years is the
+    replay this bounds). Both default to none.
+
+    A delegated responder is held to RFC 6960 sec. 4.2.2.2.1. With id-pkix-ocsp-nocheck the CA has
+    trusted it for the lifetime of its certificate, and nothing more is asked. Without it, its
+    certificate must be checked for revocation: ``delegate_check`` is called with the responder's
+    certificate and must return exactly ``True`` for "good" (a ``CrlStatus`` from
+    ``crl.status_of`` over the CA's CRL is the usual source); a "no", or a ``RevokekitError`` or
+    ``OSError`` from it, raises ``ResponderNotAuthorized``. With no ``delegate_check`` the response
+    is refused, because the section's third case, a CA that names no method, leaves the decision
+    to the client's local policy and the default policy is the cautious one. Passing
+    ``accept_unchecked_delegate=True`` is that local policy chosen to trust such a responder
+    unchecked. The CA's own key and a ``configured_signers`` responder are not delegates.
     """
     parsed = parse(raw)
     if parsed.basic is None:
@@ -577,6 +627,10 @@ def parse_and_verify(
         basic, issuer, at=at, certs=responder_certs, configured=configured_signers
     )
     signature = verify_signature(basic, signer.certificate, policy=policy)
+    # After the signature, so a forged answer does not start a revocation lookup.
+    _check_delegate_revocation(
+        signer, delegate_check=delegate_check, accept_unchecked=accept_unchecked_delegate
+    )
     single = match(basic, cert, issuer)
     try:
         echoed = basic.nonce
@@ -589,7 +643,9 @@ def parse_and_verify(
         _nonce.NonceVerdict.ABSENT_REFUSED,
     ):
         raise ResponseError(f"nonce check failed: {verdict.value}")
-    fresh = _freshest.is_fresh(single.this_update, single.next_update, now=at, tolerance=tolerance)
+    fresh = _freshest.is_fresh(
+        single.this_update, single.next_update, now=at, tolerance=tolerance, max_age=max_age
+    )
     if not fresh:
         raise ResponseError(f"the response is not fresh: {fresh.reason.value}")
     return VerifiedResponse(parsed, single, signer, signature, fresh, verdict)

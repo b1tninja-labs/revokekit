@@ -4,6 +4,20 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 
 ## Unreleased
 
+### Security
+
+From the round-11 review of the validators (review B).
+
+- `crl.status_of` no longer ties a certificate to a CRL by name alone. The issuer certificate must have signed
+  the certificate, and the CRL's authorityKeyIdentifier must name the key that verified it when both
+  identifiers are present; otherwise `CrlError`, never "good". Callers that passed an issuer that did not sign
+  the certificate now get the error. Indirect CRLs are unchanged.
+- **Secure-by-default change:** `response.parse_and_verify` acts on `Signer.nocheck` (RFC 6960 sec. 4.2.2.2.1).
+  A delegated responder without id-pkix-ocsp-nocheck is refused unless `delegate_check=` says its certificate is
+  good, or the caller chooses `accept_unchecked_delegate=True`. Callers that relied on the old acceptance must
+  pass one of the two.
+- `response.parse_and_verify(max_age=)` exposes the local-policy age bound of `freshest.is_fresh`.
+
 ### Added
 
 - `request.build` and `request.certid`: one unsigned OCSPRequest with a SHA-256 CertID (SHA-1 only on request),

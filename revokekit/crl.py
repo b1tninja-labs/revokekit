@@ -22,9 +22,10 @@ from typing import TYPE_CHECKING, Literal
 import asn1core
 import asn1core.extensions
 import pkix.revocation
+import pkix.validity
 import sigwire.verify as sv
 from asn1core import Tag, TagClass
-from pkix.errors import PkixError
+from pkix.errors import MalformedAlgorithm, MalformedCertificate, PkixError, SignatureInvalid
 
 from ._verify import SignatureCheck, verify_signed
 from .errors import CrlError, NoRevAvailViolation
@@ -305,6 +306,61 @@ class CrlStatus:
     answer: pkix.revocation.RevocationAnswer | None = None
 
 
+def _check_issuer_binding(
+    cert: asn1core.Certificate,
+    cert_issuer: asn1core.Certificate,
+    complete: VerifiedCrl,
+    *,
+    policy: sv.Policy,
+) -> None:
+    """Tie ``cert`` and the CRL to the issuer's key, not only to its name (RFC 5280 sec. 6.3.3).
+
+    A name is a label anyone can put on a certificate, so a CRL signed by another key under the
+    CA's subject name verified and answered "good" for a certificate it knew nothing about. Two
+    checks close that, and a failure of either is a ``CrlError``, never an answer:
+
+    * ``cert_issuer`` signed ``cert``: the signature over the stored tbsCertificate verifies under
+      its key (pkix, RFC 5280 sec. 6.1.3 (a)(1)), the binding RFC 6487 sec. 7.2 item 5 states as
+      "the public key used to verify the signature on the CRL is the same public key used to verify
+      the certificate itself". It is made only when the names agree, which is the condition pkix
+      reports in its own words otherwise.
+    * the CRL's authorityKeyIdentifier, when it carries a keyIdentifier, equals the subjectKeyIdentifier
+      of the certificate whose key verified the CRL (``complete.issuer``: the issuer itself for a
+      direct CRL, the CRL signer for an indirect one), when that has one.
+    """
+    if asn1core.names_equal(cert.issuer, cert_issuer.subject):
+        try:
+            pkix.validity.check_signature(cert, cert_issuer, policy=policy)
+        except (SignatureInvalid, MalformedAlgorithm, MalformedCertificate) as error:
+            raise CrlError(
+                f"the issuer certificate did not sign this certificate, so a CRL from its name says "
+                f"nothing about it: {error}"
+            ) from error
+        except PkixError as error:
+            raise CrlError(
+                f"cannot confirm that the issuer certificate signed this certificate: {error}"
+            ) from error
+    if complete.authority_key_id is None:
+        return
+    try:
+        wanted = asn1core.extensions.parse_authority_key_identifier(
+            complete.authority_key_id
+        ).key_identifier
+        subject_ext = complete.issuer.extension("2.5.29.14")
+        have = (
+            None
+            if subject_ext is None
+            else asn1core.extensions.parse_subject_key_identifier(subject_ext.value)
+        )
+    except asn1core.Asn1Error as error:
+        raise CrlError(f"malformed key identifier: {error}") from error
+    if wanted is not None and have is not None and wanted != have:
+        raise CrlError(
+            "the CRL's authority key identifier does not name the key that verified it "
+            "(RFC 5280 sec. 5.2.1)"
+        )
+
+
 def _can_combine(complete: VerifiedCrl, delta: VerifiedCrl) -> None:
     """RFC 5280 sec. 5.2.4 conditions (a) to (d), with the key and AKI of sec. 6.3.3 (c)."""
     if complete.is_delta:
@@ -368,6 +424,7 @@ def status_of(
         ):
             raise CrlError("the delta CRL is not current (sec. 5.2.4)")
     cert_issuer = issuer if issuer is not None else complete.issuer
+    _check_issuer_binding(cert, cert_issuer, complete, policy=policy)
     extra_crls: list[asn1core.Crl] = []
     for item in more_crls:
         if isinstance(item, asn1core.Crl):

@@ -58,8 +58,16 @@ def _builder(subject, issuer_name, key, serial, *, not_before=None, not_after=No
     )
 
 
-def make_ca(common_name="Test CA", kind="ec", *, key_usage: x509.KeyUsage | None | bool = True):
-    """A self-signed CA. ``key_usage=False`` leaves keyUsage out entirely (the RFC 10007 case)."""
+def make_ca(
+    common_name="Test CA",
+    kind="ec",
+    *,
+    key_usage: x509.KeyUsage | None | bool = True,
+    subject_key_id: bool = False,
+):
+    """A self-signed CA. ``key_usage=False`` leaves keyUsage out entirely (the RFC 10007 case).
+
+    ``subject_key_id`` adds a subjectKeyIdentifier, which ``crl_der`` mirrors in its AKI."""
     key = new_key(kind)
     subject = name(common_name)
     builder = _builder(subject, subject, key, 1).add_extension(
@@ -82,6 +90,10 @@ def make_ca(common_name="Test CA", kind="ec", *, key_usage: x509.KeyUsage | None
         )
     elif isinstance(key_usage, x509.KeyUsage):
         builder = builder.add_extension(key_usage, critical=True)
+    if subject_key_id:
+        builder = builder.add_extension(
+            x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False
+        )
     return Party(key, builder.sign(key, hashes.SHA256()))
 
 
