@@ -62,7 +62,7 @@ def make_ca(
     common_name="Test CA",
     kind="ec",
     *,
-    key_usage: x509.KeyUsage | None | bool = True,
+    key_usage: x509.KeyUsage | bool | None = True,
     subject_key_id: bool = False,
 ):
     """A self-signed CA. ``key_usage=False`` leaves keyUsage out entirely (the RFC 10007 case).
